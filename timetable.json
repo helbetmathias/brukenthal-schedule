@@ -1,13 +1,13 @@
 {
-  "updated_at": "06.12.2026 16:46",
+  "updated_at": "08.12.2026 07:50",
   "sources": {
     "liceu": {
       "source_pdfs": [
-        "https://brukenthal.ro/wp-content/uploads/2026/12/Orar_Liceu-26-27-s13_v2.pdf"
+        "https://brukenthal.ro/wp-content/uploads/2026/12/Orar_Liceu-26-27-s13_v3.pdf"
       ],
-      "pdf_hash": "e82e08a37e576d7cce781c27ef977b95c399eba6fd9d915167dbd93c23286cad",
+      "pdf_hash": "3c84c9c932329ff63ac1a9e2c242ce7f9d8a2dc904fbe20c234132bc9dd060f7",
       "pdf_hashes": [
-        "c9c13bf159a0ee704c6f97c16c96e219621735f27bc6343d4ea65d9c20354ea6"
+        "390af3b3858e3ff5933385af90c8e41726d1ff37645cc9a1644d3d4cad6e92ba"
       ],
       "coverage_days": [
         "Luni",
@@ -451,8 +451,8 @@
         "9:00-9:50 | Fiz-Sta",
         "10:00-10:50 | Mat-HB",
         "11:00-11:50 | Geo-SC",
-        "12:00-12:50 | Rom-Ba",
-        "13:00-13:45 | Econ-Pop",
+        "12:00-12:50 | Econ-Pop",
+        "13:00-13:45 | Rom-Ba",
         "14:00-14:45 | Dirig-Pop"
       ],
       "Miercuri": [
@@ -673,8 +673,7 @@
         "9:00-9:50 | Eng-Va",
         "10:00-10:50 | Mat-Pro",
         "11:00-11:50 | Rom-Ba",
-        "12:00-12:50 | Fil-Pop",
-        "13:00-13:45 | Rom-Ba"
+        "12:00-12:50 | Rom-Ba"
       ],
       "Miercuri": [
         "8:00-8:50 | Mat-Pro",
@@ -698,7 +697,9 @@
         "8:00-8:50 | Bio-TT",
         "9:00-9:50 | Eng-Va",
         "10:00-10:50 | Ger-He",
-        "11:00-11:50 | Ger-He"
+        "11:00-11:50 | Ger-He",
+        "12:00-12:50 | Fil-Pop",
+        "13:00-13:45 | TestUnicef-La"
       ]
     },
     "12C": {
@@ -717,7 +718,7 @@
         "10:00-10:50 | Ger-IM",
         "11:00-11:50 | Chi-Tud",
         "12:00-12:50 | Ger-IM",
-        "13:00-13:45 | Dirig-Va",
+        "13:00-13:45 | Fil-Pop",
         "14:00-14:45 | Rev-JHG"
       ],
       "Miercuri": [
@@ -740,7 +741,7 @@
         "9:00-9:50 | Fiz-Bac",
         "10:00-10:50 | Mat-Pro",
         "11:00-11:50 | Tic-Dr",
-        "12:00-12:50 | Fil-Pop"
+        "12:00-12:50 | Dirig-Va"
       ]
     },
     "12D": {
