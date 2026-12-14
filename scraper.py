@@ -1,3 +1,6 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from calendar_grid import targeted_label, dated_headers, mark_runs, reference_date, row_cells
 import pdfplumber
 import requests
 import json
@@ -5,7 +8,7 @@ import re
 import hashlib
 import os
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import urljoin
 from zoneinfo import ZoneInfo
 from typing import Dict, List, Tuple, Optional, Set, Any
@@ -45,16 +48,7 @@ KIND_TO_CLASSES: Dict[str, List[str]] = {
     "gimnaziu": GIMNAZIU_CLASSES,
 }
 
-DAY_MARKERS = {
-    "MONTAG": "Luni",
-    "DIENSTAG": "Marti",
-    "MITTWOCH": "Miercuri",
-    "DONNERSTAG": "Joi",
-    "FREITAG": "Vineri",
-}
-
 DAY_ORDER = ["Luni", "Marti", "Miercuri", "Joi", "Vineri"]
-EXPECTED_DAYS = set(DAY_ORDER)
 
 TIME_RE = re.compile(r"^\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}$")
 NOTE_HINTS = ("cab", "lab", "sala", "sală", "clasa", "clasă", "cl.", "cls", "aula")
@@ -70,8 +64,11 @@ def safe_get(url: str, *, stream: bool = False):
                 headers=HEADERS,
                 timeout=REQUEST_TIMEOUT,
                 stream=stream,
+                allow_redirects=False,
             )
             resp.raise_for_status()
+            if resp.is_redirect:
+                raise requests.RequestException("Unexpected redirect")
             return resp
         except requests.RequestException as e:
             last_error = e
@@ -132,20 +129,6 @@ def is_time_slot(s: str) -> bool:
     return bool(TIME_RE.match(s))
 
 
-def normalize_subject(subj: str) -> str:
-    subj = normalize_ws(subj)
-
-    if re.fullmatch(r"[a-z]", subj):
-        return ""
-
-    subj = re.sub(r"^[a-z](?=[A-Z0-9ĂÂÎȘȚ])", "", subj).strip()
-
-    if len(subj) < 2:
-        return ""
-
-    return subj
-
-
 def download_to_tmp(pdf_url: str, tmp_name: str) -> bool:
     resp = safe_get(pdf_url, stream=True)
 
@@ -154,8 +137,9 @@ def download_to_tmp(pdf_url: str, tmp_name: str) -> bool:
 
     with open(tmp_name, "wb") as f:
         for chunk in resp.iter_content(chunk_size=8192):
-            if chunk:
-                f.write(chunk)
+            if f.tell() + len(chunk) > 12 * 1024 * 1024:
+                raise ValueError("Oversize timetable")
+            f.write(chunk)
 
     return True
 
@@ -185,7 +169,8 @@ def get_all_pdf_urls() -> List[str]:
 
 def url_score(u: str) -> List[int]:
     nums = re.findall(r"\d+", u)
-    return [int(n) for n in nums] if nums else [0]
+    revision = re.search(r"[_-]v(\d+)", u, re.I)
+    return [int(n) for n in nums[:2]] + [int(revision[1]) if revision else 0] + [int(n) for n in nums[2:]]
 
 
 def class_token_regex(cls: str) -> str:
@@ -232,9 +217,9 @@ def detect_pdf_kind_and_days(pdf_path: str) -> Tuple[Optional[str], Set[str]]:
                 kind = "gimnaziu"
 
             days = {
-                ro_name
-                for de_name, ro_name in DAY_MARKERS.items()
-                if de_name in full_text
+                stamp.isoformat()
+                for sheet in pdf.pages
+                for stamp, _ in dated_headers(sheet, reference_date(pdf, datetime.now(RO_TZ).date()))
             }
 
             return kind, days
@@ -244,157 +229,48 @@ def detect_pdf_kind_and_days(pdf_path: str) -> Tuple[Optional[str], Set[str]]:
         return None, set()
 
 
-def choose_current_week_group(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    groups: Dict[str, List[Dict[str, Any]]] = {}
-
-    for item in items:
-        groups.setdefault(item["week_key"], []).append(item)
-
-    return max(
-        groups.values(),
-        key=lambda group: max(tuple(x["score"]) for x in group)
-    )
-
-
 def choose_pdfs_for_kind(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    if not items:
-        return []
-
-    full_week = [x for x in items if x["days"] == EXPECTED_DAYS or x["day_count"] == 5]
-
-    if full_week:
-        full_week.sort(key=lambda x: (x["score"], x["day_count"]), reverse=True)
-        return [full_week[0]]
-
-    selected: List[Dict[str, Any]] = []
-    covered: Set[str] = set()
-    remaining = items[:]
-
-    while remaining:
-        best = max(
-            remaining,
-            key=lambda x: (
-                len(x["days"] - covered),
-                x["day_count"],
-                x["score"],
-            )
-        )
-
-        new_days = best["days"] - covered
-
-        if not new_days:
-            break
-
-        selected.append(best)
-        covered |= best["days"]
-        remaining.remove(best)
-
-        if covered == EXPECTED_DAYS:
-            break
-
-    if not selected:
-        items_sorted = sorted(items, key=lambda x: (x["day_count"], x["score"]), reverse=True)
-        return [items_sorted[0]]
-
-    selected.sort(key=lambda x: x["score"], reverse=True)
+    """Newer revisions win overlaps, including shorter replacement sheets."""
+    covered = set()
+    selected = []
+    for item in sorted(items, key=lambda x: x["score"], reverse=True):
+        if item["days"] - covered:
+            selected.append(item)
+            covered.update(item["days"])
     return selected
 
 
-def pick_latest_pdfs_by_kind(max_probe: int = 30) -> Dict[str, List[Dict[str, Any]]]:
-    pdf_urls = get_all_pdf_urls()
+def pick_latest_pdfs_by_kind(folder, old):
+    urls = [u for u in get_all_pdf_urls()
+            if u.startswith("https://brukenthal.ro/") and "orar" in os.path.basename(u).lower()]
+    if not urls or len(urls) > 30:
+        raise ValueError("Unexpected timetable link count")
+    inputs = {}
+    files = {}
+    for i, url in enumerate(urls):
+        path = os.path.join(folder, f"source-{i}.pdf")
+        if not download_to_tmp(url, path):
+            raise RuntimeError("Timetable download failed")
+        inputs[url] = file_hash(path)
+        files[url] = path
 
-    if not pdf_urls:
-        return {}
+    # Compare bytes even for unchanged URLs. A school may replace a PDF in place.
+    if not FORCE_UPDATE and old.get("calendar") and old.get("inputs") == inputs:
+        return None, inputs
 
-    pdf_urls.sort(key=url_score, reverse=True)
-
-    candidates: Dict[str, List[Dict[str, Any]]] = {
-        "liceu": [],
-        "gimnaziu": [],
-    }
-
-    for i, u in enumerate(pdf_urls[:max_probe]):
-        tmp = f"temp_probe_{i}.pdf"
-
-        try:
-            ok = download_to_tmp(u, tmp)
-
-            if not ok:
-                kind, days = None, set()
-            else:
-                kind, days = detect_pdf_kind_and_days(tmp)
-
-        except Exception as e:
-            print(f"[WARN] failed to inspect PDF: {u} | {repr(e)}")
-            kind, days = None, set()
-
-        if kind not in ("liceu", "gimnaziu"):
-            try:
-                if os.path.exists(tmp):
-                    os.remove(tmp)
-            except OSError:
-                pass
-            continue
-
-        candidates[kind].append({
-            "url": u,
-            "tmp": tmp,
-            "days": set(days),
-            "day_count": len(days),
-            "score": url_score(u),
-            "week_key": extract_week_key(u),
-        })
-
-    chosen: Dict[str, List[Dict[str, Any]]] = {}
-
+    candidates = {kind: [] for kind in KIND_TO_CLASSES}
+    for url, path in files.items():
+        kind, days = detect_pdf_kind_and_days(path)
+        if not kind or not days:
+            raise ValueError(f"Unrecognized timetable: {os.path.basename(url)}")
+        candidates[kind].append(dict(url=url, tmp=path, days=days, day_count=len(days),
+                                     score=url_score(url), week_key=extract_week_key(url)))
+    chosen = {}
     for kind, items in candidates.items():
         if not items:
-            continue
-
-        current_week_items = choose_current_week_group(items)
-        selected = choose_pdfs_for_kind(current_week_items)
-
-        if selected:
-            chosen[kind] = selected
-
-        keep = {item["tmp"] for item in selected}
-
-        for item in items:
-            if item["tmp"] not in keep:
-                try:
-                    os.remove(item["tmp"])
-                except OSError:
-                    pass
-
-    return chosen
-
-
-def find_day_zones(page) -> List[Dict[str, float]]:
-    words = page.extract_words(x_tolerance=2, y_tolerance=2) or []
-    zones = []
-
-    for w in words:
-        compact = normalize_compact(w.get("text") or "")
-
-        for de_name, ro_name in DAY_MARKERS.items():
-            if de_name in compact:
-                zones.append({
-                    "day": ro_name,
-                    "top": w["top"],
-                    "bottom": w["bottom"],
-                })
-                break
-
-    zones.sort(key=lambda z: z["top"])
-
-    dedup: List[Dict[str, float]] = []
-
-    for z in zones:
-        if dedup and dedup[-1]["day"] == z["day"] and abs(dedup[-1]["top"] - z["top"]) < 4:
-            continue
-        dedup.append(z)
-
-    return dedup
+            raise ValueError(f"Missing {kind} source")
+        chosen[kind] = choose_pdfs_for_kind(items)
+    return chosen, inputs
 
 
 def get_y_bounds_for_crop(page_crop) -> List[float]:
@@ -668,7 +544,7 @@ def parse_day_block(
 ) -> Tuple[Dict[str, List[str]], Dict[str, str]]:
     y_bounds = get_y_bounds_for_crop(day_crop)
 
-    if len(y_bounds) < 5:
+    if len(y_bounds) < 3:
         return {}, {}
 
     widths = [x_bounds[i + 1] - x_bounds[i] for i in range(len(x_bounds) - 1)]
@@ -713,12 +589,15 @@ def parse_day_block(
         time_txt = normalize_ws(grid[r][0])
 
         if not is_time_slot(time_txt):
+            if ":" in time_txt or any(grid[r][1:]):
+                raise ValueError("Unrecognized period in timetable")
             continue
 
         time_out = normalize_time_text(time_txt)
+        cells = row_cells(day_crop, x_bounds, y_bounds[r], y_bounds[r + 1], cell_text_from_chars)
 
         for c, cls in col_to_class.items():
-            subj = normalize_subject(grid[r][c])
+            subj = targeted_label(normalize_ws(cells[c]), cls)
 
             if not subj:
                 continue
@@ -734,105 +613,23 @@ def parse_day_block(
     return {k: v for k, v in day_schedule.items() if v}, day_notes
 
 
-def parse_pdf(
-    pdf_path: str,
-    expected_classes: List[str]
-) -> Tuple[Dict[str, Dict[str, List[str]]], Dict[str, Dict[str, str]]]:
-    final_schedule: Dict[str, Dict[str, List[str]]] = {}
-    final_notes: Dict[str, Dict[str, str]] = {}
-
+def parse_pdf(pdf_path, expected_classes):
+    blocks = {}
     with pdfplumber.open(pdf_path) as pdf:
-        page = pdf.pages[0]
-        zones = find_day_zones(page)
-
-        if not zones:
-            raise RuntimeError("Could not find day headers.")
-
-        seen_days: Set[str] = set()
-        unique_zones: List[Dict[str, float]] = []
-
-        for z in zones:
-            if z["day"] not in seen_days:
-                unique_zones.append(z)
-                seen_days.add(z["day"])
-
-        zones = unique_zones
-
-        for i, z in enumerate(zones):
-            day_name = z["day"]
-            y_start = max(0, z["top"] - 8)
-            y_end = zones[i + 1]["top"] - 6 if i + 1 < len(zones) else page.height
-
-            crop = page.crop((0, y_start, page.width, y_end))
-            x_bounds = get_x_bounds_for_day(crop, expected_classes)
-            day_block, day_notes = parse_day_block(crop, x_bounds, expected_classes)
-
-            for cls, entries in day_block.items():
-                final_schedule.setdefault(cls, {})
-                final_schedule[cls].setdefault(day_name, [])
-
-                for e in entries:
-                    if e not in final_schedule[cls][day_name]:
-                        final_schedule[cls][day_name].append(e)
-
-            for cls, note in day_notes.items():
-                final_notes.setdefault(cls, {})
-
-                if day_name in final_notes[cls] and final_notes[cls][day_name] != note:
-                    if note not in final_notes[cls][day_name]:
-                        final_notes[cls][day_name] = f"{final_notes[cls][day_name]}; {note}"
-                else:
-                    final_notes[cls][day_name] = note
-
-    return final_schedule, {cls: dn for cls, dn in final_notes.items() if dn}
-
-
-def build_empty_kind_schedule(expected_classes: List[str]) -> Dict[str, Dict[str, List[str]]]:
-    return {
-        cls: {day: [] for day in DAY_ORDER}
-        for cls in expected_classes
-    }
-
-
-def schedule_days_present(schedule: Dict[str, Dict[str, List[str]]]) -> Set[str]:
-    out: Set[str] = set()
-
-    for cls_days in schedule.values():
-        for day, entries in cls_days.items():
-            if entries:
-                out.add(day)
-
-    return out
-
-
-def merge_schedule_parts(
-    target: Dict[str, Dict[str, List[str]]],
-    source: Dict[str, Dict[str, List[str]]]
-) -> None:
-    for cls, days in source.items():
-        target.setdefault(cls, {})
-
-        for day, entries in days.items():
-            target[cls].setdefault(day, [])
-
-            for e in entries:
-                if e not in target[cls][day]:
-                    target[cls][day].append(e)
-
-
-def merge_notes_parts(
-    target: Dict[str, Dict[str, str]],
-    source: Dict[str, Dict[str, str]]
-) -> None:
-    for cls, days in source.items():
-        target.setdefault(cls, {})
-
-        for day, note in days.items():
-            if day in target[cls] and target[cls][day] != note:
-                if note not in target[cls][day]:
-                    target[cls][day] = f"{target[cls][day]}; {note}"
-            else:
-                target[cls][day] = note
+        reference = reference_date(pdf, datetime.now(RO_TZ).date())
+        for page in pdf.pages:
+            mark_runs(page)
+            zones = dated_headers(page, reference)
+            for i, (stamp, top) in enumerate(zones):
+                # Cut at every date, including repeated weekdays in the next week.
+                end = zones[i + 1][1] - 6 if i + 1 < len(zones) else page.height
+                crop = page.crop((0, max(0, top - 8), page.width, end))
+                bounds = get_x_bounds_for_day(crop, expected_classes)
+                lessons, notes = parse_day_block(crop, bounds, expected_classes)
+                if not lessons or stamp in blocks:
+                    raise ValueError(f"Empty or repeated table for {stamp}")
+                blocks[stamp] = (lessons, notes)
+    return blocks
 
 
 def notify_worker(title: str, body: str, data: dict) -> None:
@@ -850,9 +647,9 @@ def notify_worker(title: str, body: str, data: dict) -> None:
             },
             timeout=30,
         )
-        print("Worker notify:", resp.status_code, resp.text[:200])
+        print("Worker notify:", resp.status_code)
     except Exception as e:
-        print("Worker notify failed:", repr(e))
+        print("Worker notify failed:", type(e).__name__)
 
 
 def load_old_state() -> dict:
@@ -866,133 +663,94 @@ def load_old_state() -> dict:
         return {}
 
 
-def main() -> None:
-    if FORCE_UPDATE:
-        print("[FORCE] Manual workflow run detected. Will rewrite timetable.json if PDFs are parsed.")
+def build_feed(found, inputs, today):
+    sources, calendar, schedule, day_notes = {}, {}, {}, {}
+    for kind, classes in KIND_TO_CLASSES.items():
+        items = found[kind]
+        blocks = {}
+        for item in items:
+            parsed = parse_pdf(item["tmp"], classes)
+            if {dt.isoformat() for dt in parsed} != item["days"]:
+                raise ValueError(f"Date coverage mismatch for {kind}")
+            for stamp, block in parsed.items():
+                # When split documents overlap, the higher revision is first.
+                blocks.setdefault(stamp, block)
+        if not blocks:
+            raise ValueError(f"No usable dates for {kind}")
+        urls = [item["url"] for item in items]
+        hashes = [inputs[u] for u in urls]
+        days = [d for i, d in enumerate(DAY_ORDER) if any(dt.weekday() == i for dt in blocks)]
+        sources[kind] = dict(source_pdfs=urls, pdf_hash=combined_hash(hashes),
+                             pdf_hashes=hashes, coverage_days=days, parsed_days=days,
+                             week_keys=sorted({item["week_key"] for item in items}))
+        # Older clients see one week only. The new client uses exact dates.
+        monday = today + timedelta(days=(7 if today.weekday() >= 5 else 0) - today.weekday())
+        if not any(monday <= dt < monday + timedelta(days=5) for dt in blocks):
+            first = min(blocks)
+            monday = first - timedelta(days=first.weekday())
+        for cls in classes:
+            schedule[cls] = {d: [] for d in DAY_ORDER}
+        for stamp, (lessons, notes) in sorted(blocks.items()):
+            if not lessons or stamp.weekday() >= 5:
+                raise ValueError(f"Invalid school day {stamp}")
+            if len(lessons) < len(classes) // 2:
+                raise ValueError(f"Review sparse table for {kind} on {stamp}")
+            for cls in classes:
+                entries = lessons.get(cls, [])
+                times = [entry.partition("|")[0].strip() for entry in entries]
+                if len(times) != len(set(times)):
+                    raise ValueError(f"Conflicting periods for {cls} on {stamp}")
+                cell = {"lessons": entries}
+                if cls in notes:
+                    cell["note"] = notes[cls]
+                calendar.setdefault(cls, {})[stamp.isoformat()] = cell
+                if 0 <= (stamp - monday).days < 5:
+                    day = DAY_ORDER[stamp.weekday()]
+                    schedule[cls][day] = entries
+                    if cls in notes:
+                        day_notes.setdefault(cls, {})[day] = notes[cls]
+        print(f"{kind}: {len(blocks)} dates, {min(blocks)} through {max(blocks)}")
+    return dict(sources=sources, schedule=schedule, day_notes=day_notes,
+                calendar=calendar, inputs=inputs)
 
-    found = pick_latest_pdfs_by_kind(max_probe=30)
 
-    if not found:
-        print("No usable timetable PDFs found on site. Keeping old timetable.")
-        return
+def preserve_week(out, old, today):
+    # A revision can contain just the remaining days. Preserve earlier
+    # published dates through Friday, without manufacturing any free days.
+    start = today - timedelta(days=today.weekday())
+    if today.weekday() >= 5:
+        start += timedelta(days=7)
+    for cls, dates in out["calendar"].items():
+        previous = old.get("calendar", {}).get(cls, {})
+        for stamp, cell in previous.items():
+            if start.isoformat() <= stamp < min(dates) and stamp < (start + timedelta(days=5)).isoformat():
+                dates.setdefault(stamp, cell)
+        if previous and max(dates) < max(previous) and max(previous) >= today.isoformat():
+            raise ValueError(f"Refusing to discard published upcoming dates for {cls}")
 
+
+def main():
     old = load_old_state()
-    old_sources = old.get("sources") or {}
-    old_schedule: Dict[str, Dict[str, List[str]]] = old.get("schedule") or {}
-    old_day_notes: Dict[str, Dict[str, str]] = old.get("day_notes") or {}
-
-    schedule_all: Dict[str, Dict[str, List[str]]] = {
-        cls: {day: list(entries) for day, entries in days.items()}
-        for cls, days in old_schedule.items()
-    }
-
-    day_notes_all: Dict[str, Dict[str, str]] = {
-        cls: dict(days)
-        for cls, days in old_day_notes.items()
-    }
-
-    sources_out: Dict[str, Dict[str, Any]] = dict(old_sources)
-    changed_any = FORCE_UPDATE or not os.path.exists(OUTPUT_FILE)
-
-    for kind, selected_items in found.items():
-        expected_classes = KIND_TO_CLASSES[kind]
-        kind_schedule: Dict[str, Dict[str, List[str]]] = build_empty_kind_schedule(expected_classes)
-        kind_notes: Dict[str, Dict[str, str]] = {}
-
-        selected_urls = [item["url"] for item in selected_items]
-        selected_day_union: Set[str] = set()
-        pdf_hashes: List[str] = []
-        week_keys = sorted({item["week_key"] for item in selected_items})
-
-        for item in selected_items:
-            selected_day_union |= set(item["days"])
-
-            try:
-                pdf_hashes.append(file_hash(item["tmp"]))
-                part_schedule, part_notes = parse_pdf(item["tmp"], expected_classes)
-                merge_schedule_parts(kind_schedule, part_schedule)
-                merge_notes_parts(kind_notes, part_notes)
-            except Exception as e:
-                print(f"[WARN] failed to parse selected PDF: {item['url']} | {repr(e)}")
-            finally:
-                try:
-                    os.remove(item["tmp"])
-                except OSError:
-                    pass
-
-        parsed_days = schedule_days_present(kind_schedule)
-
-        parsed_class_count = sum(
-            1 for cls, days in kind_schedule.items()
-            if any(days.get(day) for day in DAY_ORDER)
-        )
-
-        if not parsed_days:
-            print(f"[WARN] {kind}: selected PDFs produced no parsed schedule. Keeping old state for this kind.")
-            continue
-
-        kind_hash = combined_hash(pdf_hashes)
-        old_hash = (old_sources.get(kind) or {}).get("pdf_hash")
-
-        sources_out[kind] = {
-            "source_pdfs": selected_urls,
-            "pdf_hash": kind_hash,
-            "pdf_hashes": pdf_hashes,
-            "coverage_days": sorted(selected_day_union, key=lambda d: DAY_ORDER.index(d)),
-            "parsed_days": sorted(parsed_days, key=lambda d: DAY_ORDER.index(d)),
-            "week_keys": week_keys,
-        }
-
-        if kind_hash != old_hash:
-            changed_any = True
-
-        print(f"[{kind}] source PDFs: {len(selected_items)}")
-        print(f"[{kind}] week keys: {week_keys}")
-        print(f"[{kind}] selected day coverage: {sorted(selected_day_union, key=lambda d: DAY_ORDER.index(d))}")
-        print(f"[{kind}] parsed days: {sorted(parsed_days, key=lambda d: DAY_ORDER.index(d))}")
-        print(f"[{kind}] parsed classes: {parsed_class_count}")
-
-        for cls in expected_classes:
-            schedule_all[cls] = {
-                day: list(kind_schedule.get(cls, {}).get(day, []))
-                for day in DAY_ORDER
-            }
-            day_notes_all.pop(cls, None)
-
-        merge_notes_parts(day_notes_all, kind_notes)
-
-    if not changed_any and os.path.exists(OUTPUT_FILE):
-        print("No detected changes, skipping update.")
+    now = datetime.now(RO_TZ)
+    with TemporaryDirectory() as folder:
+        found, inputs = pick_latest_pdfs_by_kind(folder, old)
+        if found is None:
+            print("Verified unchanged PDF bytes. Skipping extraction.")
+            return
+        out = build_feed(found, inputs, now.date())
+    preserve_week(out, old, now.date())
+    if out == {k: v for k, v in old.items() if k != "updated_at"}:
+        print("Reparsed successfully. No change.")
         return
-
-    if FORCE_UPDATE:
-        print("[FORCE] Rewriting timetable.json.")
-
-    out = {
-        "updated_at": datetime.now(RO_TZ).strftime("%d.%m.%Y %H:%M"),
-        "sources": sources_out,
-        "schedule": schedule_all,
-        "day_notes": {k: v for k, v in day_notes_all.items() if v},
-    }
-
-    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
-        json.dump(out, f, ensure_ascii=False, indent=2)
-
-    print(
-        "Updated timetable.json | classes:",
-        len(schedule_all),
-        "| day_notes classes:",
-        len(out["day_notes"])
-    )
-
-    notify_worker(
-        title="Schedule updated",
-        body="A new timetable PDF was detected. Open the app to refresh.",
-        data={
-            "updated_at": out["updated_at"],
-            "sources": out["sources"],
-        },
-    )
+    out["updated_at"] = now.strftime("%d.%m.%Y %H:%M")
+    target = Path(OUTPUT_FILE)
+    temp = target.with_suffix(".json.tmp")
+    temp.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp.replace(target)
+    print("Validated and saved new timetable.")
+    if out["calendar"] != old.get("calendar"):
+        notify_worker(title="Schedule updated", body="Open the app to refresh.",
+                      data={"updated_at": out["updated_at"], "sources": out["sources"]})
 
 
 if __name__ == "__main__":
