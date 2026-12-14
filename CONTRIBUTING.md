@@ -1,9 +1,27 @@
-# Contributing
+# Contributing to Brukenthal Schedule
 
-Start with the [local setup](README.md). Work on a branch and keep each change focused. Use invented class and lesson examples. Keep real PDFs, names, screenshots of schedules, credentials and analytics exports out of issues and patches.
+Start here if the [feed](docs/feed.md) differs from the school PDF. If the JSON is correct and the app renders it incorrectly, describe the display issue and mention the browser.
 
-For a parsing problem, include the expected and actual lesson strings, weekday and whether the input spans multiple files. A useful first contribution is a test for a new header layout in tests/test_scraper.py.
+Use invented examples. Keep student and teacher details, screenshots of real schedules, school PDFs, analytics exports and credentials out of issues and patches. [Report sensitive concerns privately](SECURITY.md).
 
-Run `python -m unittest discover -s tests -v`. Keep generated JSON out of code changes. If you change the feed format, describe how the existing frontend will keep reading it. Never dispatch the production updater to test a PR.
+## Make a change
 
-In the pull request describe the user-visible effect, test results and any remaining uncertainty. Review [security reporting](SECURITY.md) before sharing logs.
+1. Fork the repository and clone your fork. Leave scheduled updates disabled in the fork. Follow the [setup instructions](README.md).
+2. Work on a focused branch. A good first change is a synthetic test for a new bilingual heading in [test_calendar.py](tests/test_calendar.py).
+3. Reproduce the problem before changing the implementation. Keep the smallest example that catches it.
+4. Run `python -m unittest discover -s tests -v`. Keep generated JSON out of the diff. Explain how any feed change affects older readers.
+5. Open a pull request against `main`. Describe the effect on users, the checks you ran and any remaining uncertainty.
+
+## Optional live import
+
+From the repository root with the virtual environment active, run this command in a shell with no worker credentials. It downloads the current PDFs, writes to a temporary directory, prints a class count and removes the temporary files on exit.
+
+```sh
+python preview.py
+```
+
+Use the offline tests for routine development. The production updater can publish a feed and notify users.
+
+## Reuse
+
+Contribute only code you can share under the [MIT License](LICENSE). Keep third-party notices with their materials.

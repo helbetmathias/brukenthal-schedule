@@ -1,54 +1,73 @@
-# Brukenthal Schedule · PDF scraper
+# Brukenthal Schedule · Timetable scraper
 
-This Python program converts the school’s published timetables into [timetable.json](timetable.json). The separate **orar-brukenthal-app** React frontend fetches that file from the main branch and displays a daily timetable for each class. A data update needs no frontend deployment.
+[![Checks](https://github.com/helbetmathias/brukenthal-schedule/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/helbetmathias/brukenthal-schedule/actions/workflows/ci.yml) [![Update Schedule](https://github.com/helbetmathias/brukenthal-schedule/actions/workflows/update.yml/badge.svg?branch=main)](https://github.com/helbetmathias/brukenthal-schedule/actions/workflows/update.yml) [![MIT license](https://img.shields.io/badge/code-MIT-18745e)](LICENSE)
+
+Brukenthal Schedule turns the school-wide PDF timetable at Colegiul Național „Samuel von Brukenthal” in Sibiu into a daily schedule for each class. This repository contains the Python scraper and the JSON feed used by the mobile web app.
+
+**[Open the timetable](https://orar.mathy.li/)** · [View the feed](timetable.json) · [Read the format](docs/feed.md) · [Contribute](CONTRIBUTING.md)
+
+## Community impact
+
+The [school’s timetable page](https://brukenthal.ro/orar-elevi/) credits Helbet Christoph Mathias for building the class view, links directly to the app and offers a feedback form.
+
+In the 30 days ending December 14, 2026, the app recorded **517 visitors and 775 page views**, including 45 referrals from the school website. Mobile devices accounted for 96% of traffic and Romania for 97%. The final seven days saw 144 visitors.
+
+_Source: the maintainer’s Vercel Analytics snapshot for orar.mathy.li. Visitor counts measure web traffic and don’t identify individual students._
+
+## From PDF to phone
+
+```mermaid
+flowchart LR
+    A["School PDFs"] --> B["Python scraper"]
+    B --> C["timetable.json"]
+    C --> D["React web app"]
+    D --> E["Offline cache"]
+```
+
+The school publishes separate timetables for **gimnaziu** (grades 5–8) and **liceu** (grades 9–12). The React frontend lives in a separate repository, `orar-brukenthal-app`. It reads [the latest JSON](https://raw.githubusercontent.com/helbetmathias/brukenthal-schedule/refs/heads/main/timetable.json) directly from this repository. A timetable change needs no app deployment.
+
+- [scraper.py](scraper.py) discovers school-hosted timetable links, checks file hashes and combines revisions by date.
+- [calendar_grid.py](calendar_grid.py) reads Romanian and German weekday headings, keeps adjacent letters together across column borders and identifies shared activities from merged cells.
+- Each date has its own entries. A second Monday in the same PDF stays separate from the first.
+
+<p align="center">
+  <img src="docs/lessons.png" width="42%" alt="Monday example with the current German lesson highlighted and a free period at 11:00">
+  &nbsp;
+  <img src="docs/activities.png" width="42%" alt="Tuesday example with a robotics workshop, museum visit and reading club">
+</p>
+
+<p align="center"><em>Mobile views with sample lessons and invented teacher codes.</em></p>
 
 ## Run the tests
 
-Use Python 3.11 and a virtual environment. On Windows activate it with `.venv\Scripts\Activate.ps1`.
+Use Python 3.11. From a terminal in the cloned repository, create an isolated environment.
 
 ```sh
 python -m venv .venv
-source .venv/bin/activate  # macOS or Linux
+source .venv/bin/activate
+```
+
+In Windows PowerShell, replace the activation line with `.\.venv\Scripts\Activate.ps1`. Then run the same commands on either platform.
+
+```sh
 python -m pip install -r requirements.txt
 python -m unittest discover -s tests -v
 ```
 
-Tests use synthetic data and mocked network boundaries. To try a live import, run `python scraper.py` from an empty scratch directory using the script’s absolute path. Leave WORKER_AUTH_KEY and FORCE_UPDATE unset. This contacts the school and can write timetable.json in your current directory.
+Tests use synthetic data and mocked requests. [The contributor guide](CONTRIBUTING.md) explains how to try a live import outside the checkout without sending notifications.
 
-## How updates work
+## Updates and limitations
 
-[Update Schedule](.github/workflows/update.yml) runs at minute 23 every four hours on weekdays and hourly on weekends in Europe/Bucharest. These are requested start times. GitHub may delay or skip runs.
+[GitHub Actions](.github/workflows/update.yml) requests an update at minute 23 every four hours on weekdays and hourly on weekends, in Bucharest time. Runs can start late. The scraper downloads the linked PDFs and skips parsing when their URLs and hashes match the last import. A manual run reparses them.
 
-The scraper downloads school-hosted PDF links with orar in the filename and checks their SHA-256 digests. Identical inputs skip parsing. Run a manual dispatch after a parser change to reprocess unchanged files. An identical result leaves the feed untouched. Missing levels, conflicting dates, duplicate periods or tables covering fewer than half the classes fail the run before replacement. Check the original document if a special program triggers a guard.
+The updater checks both school levels before replacing the feed. Missing levels, conflicting periods and unusually sparse tables stop publication. Unchanged results leave the timestamp alone. An optional worker receives a notification when calendar content changes.
 
-[calendar_grid.py](calendar_grid.py) groups adjacent glyphs from the same PDF drawing command, reads vertical borders for merged cells and maps bilingual headers to dates. This assumes a text-based PDF with grid lines. Scans and uncertain layouts require review.
+The parser expects selectable text and visible grid lines. Scans, new layouts or unusual school events can require manual review. If a lesson looks wrong, compare it with the original PDF linked in the app.
 
-The updater commits changed JSON to main. An optional worker receives a notification when calendar content changes. Only maintainers configure its credential in Actions secrets.
+## Contributing
 
-## Feed format
+Start with the [contributor guide](CONTRIBUTING.md). Use invented examples in bug reports. For sensitive issues, follow the [private reporting instructions](SECURITY.md).
 
-A synthetic example of one class and one day follows. The full feed also carries source metadata for liceu and gimnaziu.
+## License
 
-```json
-{
-  "updated_at": "01.01.2026 10:00",
-  "sources": {"liceu": {"source_pdfs": ["https://example.org/demo.pdf"]}},
-  "calendar": {"9A": {"2026-01-05": {"lessons": ["8:00-8:50 | Demo-XX"], "note": "Demo"}}},
-  "schedule": {"9A": {"Luni": ["8:00-8:50 | Demo-XX"], "Marti": []}},
-  "day_notes": {"9A": {"Luni": "Demo"}}
-}
-```
-
-Keys run from Luni through Marti, Miercuri, Joi and Vineri. Each lesson contains a time range, a pipe and a subject with an optional teacher code. The calendar maps class and ISO date to lessons and an optional note. A missing date means unavailable. A published empty list is a free day for that class. The schedule and day_notes fields remain for older clients and represent a single week. The timestamp uses Bucharest time.
-
-## Community impact
-
-The [school’s timetable page](https://brukenthal.ro/orar-elevi/) credits the student who built [Brukenthal Schedule](https://orar.mathy.li/), links to the class view and offers a feedback form.
-
-In the 30 days ending December 14, 2026, Vercel Analytics recorded **517 visitors and 775 page views** for the web app, including 45 referrals from the school website. Mobile accounted for 96% of traffic and Romania for 97%. The last seven days of that period saw 144 visitors.
-
-These figures come from the maintainer’s analytics snapshot. They measure site traffic. They cannot establish how many visitors were students or how many people use the source code.
-
-## Contributing and reuse
-
-Read [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). School documents, timetable content, names, branding and third-party assets are outside any permission granted for original code. Check the repository license before reuse.
+The [MIT License](LICENSE) covers original source code in this repository. School documents, timetable content, names, branding and third-party assets are excluded. Dependencies and third-party materials retain their own licenses.

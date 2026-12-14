@@ -1,7 +1,7 @@
 # Reporting a security or privacy issue
 
-Use **Security → Report a vulnerability** on this repository if available. Otherwise request a private contact from [the maintainer](https://github.com/helbetmathias) without disclosing details publicly.
+[Send a private report to the Brukenthal Schedule maintainer](https://github.com/helbetmathias/brukenthal-schedule/security/advisories/new) through the public scraper repository. This channel covers both the web app and the scraper. Mention the affected component in the title.
 
-Privately include the affected version, what you observed, and a minimal example with invented data. Omit credentials, identifying details and raw school files. Do not test against the live service.
+Include the version or date, what you observed, the potential impact and a minimal example using invented data. Omit credentials, identifying details and raw school files. Keep sensitive details out of public issues and pull requests. Reproduce problems locally.
 
-Maintainers should pause publication if unexpected personal information appears. Review generated JSON, previous commits, logs and caches. Revoke exposed credentials before editing history.
+If private data appears in a published schedule, identify the affected file and revision without copying its contents. Maintainers should pause publication and review the feed, history, logs and caches. Revoke exposed credentials before editing history.
