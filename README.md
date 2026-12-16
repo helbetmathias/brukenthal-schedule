@@ -58,7 +58,7 @@ Tests use synthetic data and mocked requests. [The contributor guide](CONTRIBUTI
 
 ## Updates and limitations
 
-[GitHub Actions](.github/workflows/update.yml) requests an update at minute 23 every four hours on weekdays and hourly on weekends, in Bucharest time. Runs can start late. The scraper downloads the linked PDFs and skips parsing when their URLs and hashes match the last import. A manual run reparses them.
+[GitHub Actions](.github/workflows/update.yml) requests an update at minute 23 every four hours on weekdays and hourly on weekends, in Bucharest time. Runs can start late. The scraper downloads the linked PDFs and skips parsing when their URLs and hashes match the last import. Manual runs reparse by default. Clear the reparse checkbox to check for changes only. See the [optional Cloudflare scheduler](scheduler/) for external checks.
 
 The updater checks both school levels before replacing the feed. Missing levels, conflicting periods and unusually sparse tables stop publication. Unchanged results leave the timestamp alone. An optional worker receives a notification when calendar content changes.
 

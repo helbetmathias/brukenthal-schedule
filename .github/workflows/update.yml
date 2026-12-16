@@ -7,6 +7,11 @@ on:
     - cron: "23 * * * 0,6"
       timezone: "Europe/Bucharest"
   workflow_dispatch:
+    inputs:
+      force:
+        description: Reparse even if the PDF files are unchanged
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -48,7 +53,7 @@ jobs:
         run: python scraper.py
         env:
           WORKER_AUTH_KEY: ${{ secrets.WORKER_AUTH_KEY }}
-          FORCE_UPDATE: ${{ github.event_name == 'workflow_dispatch' }}
+          FORCE_UPDATE: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
 
       - name: Show timetable diff
         run: |
