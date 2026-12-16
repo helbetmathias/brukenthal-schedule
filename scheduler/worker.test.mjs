@@ -7,6 +7,7 @@ test("dispatches at local hours across seasons, weekends and DST", async t => {
   t.mock.method(globalThis, "fetch", async (url, opts) => {
     assert.equal(url, "https://api.github.com/repos/helbetmathias/brukenthal-schedule/actions/workflows/update.yml/dispatches");
     assert.equal(opts.method, "POST");
+    assert.equal(opts.redirect, "manual");
     assert.deepEqual(JSON.parse(opts.body), { ref: "main", inputs: { force: false } });
     calls.push(url);
     return new Response(null, {status: 204});
@@ -29,4 +30,10 @@ test("fails visibly on missing credentials and GitHub rejection", async t => {
   t.mock.method(globalThis, "fetch", async () => new Response(null, {status: 403}));
   await assert.rejects(worker.scheduled(event, {}), /Missing/);
   await assert.rejects(worker.scheduled(event, {GITHUB_TOKEN:"dummy"}), /HTTP 403/);
+});
+
+test("rejects redirects instead of forwarding authorization", async t => {
+  const request = t.mock.method(globalThis, "fetch", async () => new Response(null, {status: 307}));
+  await assert.rejects(worker.scheduled({scheduledTime: Date.parse("2026-12-16T10:23Z")}, {GITHUB_TOKEN:"dummy"}), /HTTP 307/);
+  assert.equal(request.mock.callCount(), 1);
 });

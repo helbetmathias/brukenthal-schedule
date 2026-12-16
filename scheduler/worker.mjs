@@ -15,7 +15,7 @@ export default {
       "https://api.github.com/repos/helbetmathias/brukenthal-schedule/actions/workflows/update.yml/dispatches",
       {
         method: "POST",
-        redirect: "error",
+        redirect: "manual",
         headers: {
           "User-Agent": "brukenthal-scheduler",
           "Accept": "application/vnd.github+json",
