@@ -722,8 +722,10 @@ def preserve_week(out, old, today):
         start += timedelta(days=7)
     for cls, dates in out["calendar"].items():
         previous = old.get("calendar", {}).get(cls, {})
+        # Keep the cutoff fixed as earlier days are added to dates.
+        first_published = min(dates)
         for stamp, cell in previous.items():
-            if start.isoformat() <= stamp < min(dates) and stamp < (start + timedelta(days=5)).isoformat():
+            if start.isoformat() <= stamp < first_published and stamp < (start + timedelta(days=5)).isoformat():
                 dates.setdefault(stamp, cell)
         if previous and max(dates) < max(previous) and max(previous) >= today.isoformat():
             raise ValueError(f"Refusing to discard published upcoming dates for {cls}")

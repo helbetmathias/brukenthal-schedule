@@ -71,3 +71,12 @@ class TableTests(unittest.TestCase):
         out = {"calendar": {"9A": {"2026-12-17": {"lessons": ["new"]}}}}
         scraper.preserve_week(out, old, date(2026, 12, 16))
         self.assertEqual(out["calendar"]["9A"]["2026-12-14"]["lessons"], ["demo"])
+
+    def test_midweek_revision_preserves_both_prior_days(self):
+        old = {"calendar": {"7A": {f"2026-12-{day}": {"lessons": ["old"]}
+                                   for day in (11, 14, 15, 16)}}}
+        out = {"calendar": {"7A": {"2026-12-16": {"lessons": ["new"]}}}}
+        scraper.preserve_week(out, old, date(2026, 12, 15))
+        days = out["calendar"]["7A"]
+        self.assertEqual(set(days), {"2026-12-14", "2026-12-15", "2026-12-16"})
+        self.assertEqual(days["2026-12-16"]["lessons"], ["new"])
