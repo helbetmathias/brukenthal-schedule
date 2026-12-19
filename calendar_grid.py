@@ -18,7 +18,7 @@ class TextRuns(PDFPageAggregator):
         return super().render_string(*args, **kwargs)
 
     def render_char(self, matrix, font, fontsize, scaling, rise, cid, *args, **kwargs):
-        self.runs.append((self.run, matrix[4]))
+        self.runs.append((self.run, matrix[4], matrix[5]))
         return super().render_char(matrix, font, fontsize, scaling, rise, cid, *args, **kwargs)
 
 
@@ -29,9 +29,13 @@ def mark_runs(page):
     # pdfplumber uses the same content order for ordinary unrotated sheets.
     if len(device.runs) != len(page.chars):
         raise ValueError("Unexpected PDF text order")
-    for ch, (run, x) in zip(page.chars, device.runs):
-        if abs(ch["x0"] - x) > 0.5:
+    for ch, (run, x, y) in zip(page.chars, device.runs):
+        # Italic glyphs can extend left of their origin. Compare the two
+        # renderers' text origins, leaving the glyph bounds for cell layout.
+        if not ch["upright"]:
             raise ValueError("Unsupported text transform")
+        if abs(ch["matrix"][4] - x) > 0.5 or abs(ch["matrix"][5] - y) > 0.5:
+            raise ValueError("Unexpected PDF text position")
         ch["run"] = run
 
 

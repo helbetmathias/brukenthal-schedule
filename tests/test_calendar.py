@@ -3,7 +3,7 @@ from datetime import date
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from calendar_grid import dated_headers, row_cells
+from calendar_grid import dated_headers, mark_runs, row_cells
 import scraper
 
 
@@ -14,6 +14,29 @@ def header(*labels):
 
 
 class TableTests(unittest.TestCase):
+    @patch("calendar_grid.PDFPageAggregator.render_char")
+    @patch("calendar_grid.PDFPageInterpreter")
+    def test_italic_glyph_uses_text_origin(self, interpreter, _render_char):
+        matrix = (0.75, 0, 0.256515, 0.75, 317.16, 741.72)
+        char = dict(matrix=matrix, x0=316.50, upright=True)
+        page = SimpleNamespace(page_obj=object(), chars=[char])
+
+        def paint(_):
+            device = interpreter.call_args.args[1]
+            device.run = 7
+            device.render_char(matrix, None, 10, 1, 0, 65)
+
+        interpreter.return_value.process_page.side_effect = paint
+        mark_runs(page)
+        self.assertEqual(char["run"], 7)
+        # A different row at the same x coordinate must still fail.
+        char["matrix"] = (*matrix[:5], 730)
+        with self.assertRaises(ValueError):
+            mark_runs(page)
+        char.update(matrix=matrix, upright=False)
+        with self.assertRaises(ValueError):
+            mark_runs(page)
+
     def test_wrapped_and_repeated_headers(self):
         page = header("DONNERSTA", "G", "JOI", "17.12", "LUNI", "21.12", "LUNI", "28.12")
         days = dated_headers(page, date(2026, 12, 14))
